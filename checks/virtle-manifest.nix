@@ -602,6 +602,7 @@ let
       && mount.read_only == true
       && mount.image.size == 512
       && mount.image.fs == "ext4"
+      && mount.image.format == "raw"
       && mount.image.create == true
       && mount.image.direct == true
       && mount.image.serial == "cfg-data"

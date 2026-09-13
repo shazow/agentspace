@@ -4,6 +4,40 @@ This file tracks consumer-facing API changes and the steps needed to migrate
 existing usage. Add a new dated section whenever a public command, Nix option,
 flake output, manifest contract, or generated wrapper behavior changes.
 
+## 2026-09-12: selectable sandbox backend
+
+`mkSandbox` and `agentspace.sandbox` now accept `backend = "cloud-hypervisor"`.
+The default remains `"qemu"`, so existing consumers keep their current backend.
+Select the backend through this option, which configures both `microvm.hypervisor`
+and the generated virtle manifest.
+
+XXX: Cloud Hypervisor's unprivileged network transport is not yet integrated.
+For now, it requires an explicitly network-free sandbox with
+`extraModules = [ ({ lib, ... }: { microvm.interfaces = lib.mkForce [ ]; }) ];`.
+The default QEMU networking remains available. This restriction must be resolved
+before merging the backend integration.
+
+Cloud Hypervisor uses a private vsock multiplexer for SSH and guest-agent
+operations. The guest image listens for QGA on vsock port 10789 after SSH starts;
+the generated manifest specifies the same port. QEMU continues using its
+virtio-serial readiness and guest-agent channels. Custom SSH commands need to
+accept the destination supplied by virtle, including `vsock-mux/` destinations;
+the default `mkExecSSH` command already supports them.
+
+The headless sandbox keeps the same storage, workspace, file provisioning,
+write-back, and host-helper options. 9p shares, graphics, balloon control,
+hotplug, suspend/resume, and their notification hooks remain QEMU features;
+configurations that select these options must retain `backend = "qemu"`.
+
+`volumes.*.imageType` now becomes `image.format` in the virtle manifest on both
+backends. The default remains `"raw"`; use `imageType = "qcow2"` with
+`autoCreate = false` for an existing qcow2 image. Virtle validates formats and
+image creation support when loading the manifest.
+
+When testing these changes before updating the virtle flake input, use
+`--override-input virtle path:/absolute/path/to/virtle --no-write-lock-file`.
+No migration is required for existing QEMU sandboxes.
+
 ## 2026-07-22: virtie moved to standalone virtle
 
 Affected users:

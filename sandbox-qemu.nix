@@ -10,6 +10,8 @@
 
 let
   cfg = config.agentspace.sandbox;
+  isQEMU = cfg.backend == "qemu";
+  guestAgentPort = 10789;
   persistenceBaseDir = cfg.persistence.baseDir;
   persistenceStateDir = persistenceBaseDir;
   resolvePersistencePath =
@@ -45,6 +47,15 @@ in
 
   options.agentspace.sandbox = {
     enable = lib.mkEnableOption "Agent Sandbox MicroVM Environment";
+
+    backend = lib.mkOption {
+      type = lib.types.enum [
+        "qemu"
+        "cloud-hypervisor"
+      ];
+      default = "qemu";
+      description = "Virtual machine backend used by virtle. Cloud Hypervisor requires Linux and KVM.";
+    };
 
     user = lib.mkOption {
       type = lib.types.str;
@@ -346,7 +357,7 @@ in
       example = "/var/run/virtiofs-nix-store.sock";
       description = ''
         Existing host-side virtiofsd socket for the Nix store share. If
-        provided, QEMU uses this socket instead of having virtle start a
+        provided, the VM uses this socket instead of having virtle start a
         userland virtiofsd process for the share.
       '';
     };
@@ -415,7 +426,7 @@ in
       initDirs = lib.unique (builtins.map (volume: builtins.dirOf volume.image) config.microvm.volumes);
 
       commonInit = ''
-        echo "🚀 Preparing Agent QEMU Sandbox..."
+        echo "🚀 Preparing Agent ${cfg.backend} Sandbox..."
       ''
       + lib.optionalString (resolvedStoreOverlay != legacyStoreOverlay) ''
         if [ -e ${lib.escapeShellArg legacyStoreOverlay} ]; then
@@ -477,6 +488,7 @@ in
         source = volume.image;
         read_only = volume.readOnly;
         image = {
+          format = volume.imageType;
           size = volume.size;
           fs = volume.fsType;
           create = volume.autoCreate;
@@ -596,9 +608,65 @@ in
       ) cfg.writeFiles;
 
       virtleManifestData = {
+        backend = cfg.backend;
         host_name = cfg.hostName;
         working_dir = ".";
         state_dir = persistenceStateDir;
+        machine = {
+          memory = config.microvm.mem;
+        }
+        // lib.optionalAttrs isQEMU {
+          type = config.microvm.qemu.machine;
+          kvm = pkgs.stdenv.hostPlatform.isLinux && config.microvm.cpu == null;
+        }
+        // lib.optionalAttrs (cfg.machine.vcpu != null) {
+          vcpu = cfg.machine.vcpu;
+        }
+        // lib.optionalAttrs (isQEMU && config.microvm.machineId != null) {
+          id = config.microvm.machineId;
+        }
+        // lib.optionalAttrs (isQEMU && config.microvm.cpu != null) {
+          cpu = config.microvm.cpu;
+        };
+        kernel = {
+          path = "${config.microvm.kernel.out}/${config.system.boot.loader.kernelFile}";
+          initrd_path = config.microvm.initrdPath;
+          params = config.microvm.kernelParams;
+          serial = resolvedSerialMode;
+        };
+        ssh = {
+          exec = sshExec;
+          user = cfg.user;
+          autoprovision = sshAutoprovision;
+        }
+        // lib.optionalAttrs isQEMU {
+          ready_socket = "ready.sock";
+        };
+        balloon =
+          if config.microvm.balloon then
+            {
+              enabled = true;
+              deflate_on_oom = config.microvm.deflateOnOOM;
+              free_page_reporting = true;
+            }
+          else
+            {
+              enabled = false;
+            };
+        mounts = manifestMounts;
+        workspace = manifestWorkspace;
+        # XXX: Wire Cloud Hypervisor's unprivileged network transport before merging.
+        networks = builtins.map (interface: {
+          id = interface.id;
+          type = interface.type;
+          mac = interface.mac;
+          forward = manifestForwardPorts;
+        }) config.microvm.interfaces;
+        notifications = notificationManifest;
+        write_files = manifestWriteFiles;
+        run = manifestRun;
+      }
+      // lib.optionalAttrs isQEMU {
         qemu = {
           exec = [
             "${config.microvm.qemu.package}/bin/qemu-system-${arch}"
@@ -619,57 +687,17 @@ in
         // lib.optionalAttrs (config.microvm.qemu.machineOpts != null) {
           machine_options = config.microvm.qemu.machineOpts;
         };
-        machine = {
-          type = config.microvm.qemu.machine;
-          memory = config.microvm.mem;
-          kvm = pkgs.stdenv.hostPlatform.isLinux && config.microvm.cpu == null;
-        }
-        // lib.optionalAttrs (cfg.machine.vcpu != null) {
-          vcpu = cfg.machine.vcpu;
-        }
-        // lib.optionalAttrs (config.microvm.machineId != null) {
-          id = config.microvm.machineId;
-        }
-        // lib.optionalAttrs (config.microvm.cpu != null) {
-          cpu = config.microvm.cpu;
-        };
-        kernel = {
-          path = "${config.microvm.kernel.out}/${config.system.boot.loader.kernelFile}";
-          initrd_path = config.microvm.initrdPath;
-          params = config.microvm.kernelParams;
-          serial = resolvedSerialMode;
-        };
         graphics = {
           backend = if config.microvm.graphics.enable then config.microvm.graphics.backend else "headless";
         };
-        ssh = {
-          exec = sshExec;
-          user = cfg.user;
-          ready_socket = "ready.sock";
-          autoprovision = sshAutoprovision;
+      }
+      // lib.optionalAttrs (!isQEMU) {
+        cloud-hypervisor = {
+          binary = "${config.microvm.cloud-hypervisor.package}/bin/cloud-hypervisor";
+          args = config.microvm.cloud-hypervisor.extraArgs;
+          guest_agent_port = guestAgentPort;
         };
-        balloon =
-          if config.microvm.balloon then
-            {
-              enabled = true;
-              deflate_on_oom = config.microvm.deflateOnOOM;
-              free_page_reporting = true;
-            }
-          else
-            {
-              enabled = false;
-            };
-        mounts = manifestMounts;
-        workspace = manifestWorkspace;
-        networks = builtins.map (interface: {
-          id = interface.id;
-          type = interface.type;
-          mac = interface.mac;
-          forward = manifestForwardPorts;
-        }) config.microvm.interfaces;
-        notifications = notificationManifest;
-        write_files = manifestWriteFiles;
-        run = manifestRun;
+        vsock.enabled = true;
       };
 
       tomlFormat = pkgs.formats.toml { };
@@ -775,7 +803,7 @@ in
             PermitRootLogin = "no";
           };
         };
-        systemd.services.virtle-ssh-signal = {
+        systemd.services.virtle-ssh-signal = lib.mkIf isQEMU {
           wantedBy = [ "multi-user.target" ];
           requires = [ "sshd.service" ];
           after = [ "sshd.service" ];
@@ -785,6 +813,15 @@ in
           '';
         };
         services.qemuGuest.enable = true;
+        systemd.services.qemu-guest-agent = lib.mkIf (!isQEMU) {
+          wantedBy = [ "multi-user.target" ];
+          requires = [ "sshd.service" ];
+          after = [ "sshd.service" ];
+          # Cloud Hypervisor exposes vsock rather than QEMU's virtio-serial
+          # channel. CID_ANY keeps the image independent of the runtime CID.
+          serviceConfig.ExecStart = lib.mkForce "${config.services.qemuGuest.package}/bin/qemu-ga --statedir /run/qemu-ga --method=vsock-listen --path=4294967295:${toString guestAgentPort}";
+        };
+        boot.kernelModules = lib.optionals (!isQEMU) [ "vmw_vsock_virtio_transport" ];
 
         security.sudo.wheelNeedsPassword = false;
         swapDevices = lib.optionals (cfg.swapSize > 0) [
@@ -829,8 +866,8 @@ in
           mem = cfg.machine.memory;
           vcpu = lib.mkIf (cfg.machine.vcpu != null) cfg.machine.vcpu;
           balloon = lib.mkDefault cfg.balloon;
-          socket = "qmp.sock";
-          hypervisor = "qemu";
+          socket = if isQEMU then "qmp.sock" else null;
+          hypervisor = cfg.backend;
 
           qemu.serialConsole = lib.mkDefault false;
 
