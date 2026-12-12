@@ -724,7 +724,6 @@ in
           "udev.log_level=3"
         ];
         boot.consoleLogLevel = lib.mkIf cfg.quiet 0;
-        boot.initrd.verbose = lib.mkIf cfg.quiet false;
         boot.tmp.useTmpfs = false;
 
         # Need this to fix running out of fd's, but requires root (or CAP_DAC_READ_SEARCH)
