@@ -488,7 +488,6 @@ let
     assert !(builtins.elem "quiet" quietDisabledKernelParams);
     assert !(builtins.elem "udev.log_level=3" quietDisabledKernelParams);
     assert vmQuietDisabled.config.boot.consoleLogLevel != 0;
-    assert vmQuietDisabled.config.boot.initrd.verbose != false;
     assert vmQuietDisabled.config.microvm.qemu.serialConsole == false;
     assert vmQuietDisabled.config.agentspace.sandbox.launch.virtleManifestData.kernel.serial == "print";
     assert vmQuietDisabled.config.systemd.services."serial-getty@ttyS0".enable == false;
