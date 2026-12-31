@@ -313,9 +313,9 @@ let
             ready_server.bind(ssh_ready_socket_path)
             ready_server.listen(1)
             conn, _ = ready_server.accept()
+            touch("ssh-ready-connected")
             conn.sendall(b"SSH-READY\n")
             conn.close()
-            touch("ssh-ready-sent")
 
         threading.Thread(target=ssh_ready_serve, daemon=True).start()
 
@@ -609,7 +609,7 @@ in
     export XDG_RUNTIME_DIR="$tmpdir/run"
     mkdir -p "$XDG_RUNTIME_DIR"
 
-    if ! ${launchScript} sh -c 'test -f state/virtiofsd-started; test -f state/qemu-started; test -f state/guest-agent-ping; test -f state/ssh-ready-sent; test -f .agentspace/virtle-fake.json; test -f .agentspace/virtle-fake.pid; test -f .agentspace/virtiofs.sock; test -f .agentspace/virtiofs.sock.pid; test -S .agentspace/qmp.sock; test -S .agentspace/qga.sock; test -S .agentspace/ready.sock; test -f overlay.img; test ! -e virtiofs.sock; test ! -e virtiofs.sock.pid; test ! -e qmp.sock; test ! -e qga.sock; test ! -e ready.sock; echo AGENTSPACE_VIRTLE_OK' >"$launch_log" 2>&1; then
+    if ! ${launchScript} sh -c 'set -e; test -f state/virtiofsd-started; test -f state/qemu-started; test -f state/guest-agent-ping; test -f state/ssh-ready-connected; test -f .agentspace/virtle-fake.json; test -f .agentspace/virtle-fake.pid; test -f .agentspace/virtiofs.sock; test -f .agentspace/virtiofs.sock.pid; test -S .agentspace/qmp.sock; test -S .agentspace/qga.sock; test -S .agentspace/ready.sock; test -f overlay.img; test ! -e virtiofs.sock; test ! -e virtiofs.sock.pid; test ! -e qmp.sock; test ! -e qga.sock; test ! -e ready.sock; echo AGENTSPACE_VIRTLE_OK' >"$launch_log" 2>&1; then
       echo "virtle-launch-e2e: launch script exited non-zero" >&2
       cat "$launch_log" >&2
       exit 1
@@ -625,7 +625,7 @@ in
     grep -Fx '/var/lib/virtle/host' "$workspace_dir/state/guest-agent-closes" >/dev/null
     grep -F '/bin/sh -c' "$workspace_dir/state/guest-agent-execs" >/dev/null
     grep -Fx 'chown agent:users /etc/virtle/inline capture-output=True' "$workspace_dir/state/guest-agent-execs" >/dev/null
-    grep -Fx 'chmod 0640 /etc/virtle/inline capture-output=True' "$workspace_dir/state/guest-agent-execs" >/dev/null
+    grep -Fx 'chmod 640 /etc/virtle/inline capture-output=True' "$workspace_dir/state/guest-agent-execs" >/dev/null
     test -f "$workspace_dir/state/qemu-stopped"
     test -f "$workspace_dir/state/virtiofsd-stopped"
     test ! -e "$workspace_dir/.agentspace/virtle-fake.pid"
