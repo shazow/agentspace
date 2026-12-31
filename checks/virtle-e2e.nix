@@ -221,7 +221,7 @@ let
                 chunk = conn.recv(4096)
                 if not chunk:
                     break
-                buffer += chunk.decode("utf-8")
+                buffer += chunk.replace(b"\xff", b"").decode("utf-8")
                 while True:
                     stripped = buffer.lstrip()
                     if not stripped:
@@ -234,7 +234,10 @@ let
                     buffer = stripped[consumed:]
                     command = message.get("execute")
                     args = message.get("arguments", {})
-                    if command == "guest-ping":
+                    if command == "guest-sync-delimited":
+                        conn.sendall(b"\xff" + json.dumps({"return": args["id"]}).encode("utf-8") + b"\r\n")
+                        touch("guest-agent-synchronized")
+                    elif command == "guest-ping":
                         touch("guest-agent-ping")
                         send({"return": {}})
                     elif command == "guest-file-open":
@@ -260,11 +263,11 @@ let
                         argv = args.get("arg", [])
                         capture_output = args.get("capture-output", False)
                         status = {"exited": True, "exitcode": 0}
-                        if path == "/run/current-system/sw/bin/test" and len(argv) == 2 and argv[0] == "-d":
+                        if os.path.basename(path) == "test" and len(argv) == 2 and argv[0] == "-d":
                             status = {"exited": True, "exitcode": 0 if argv[1] in qga_dirs else 1}
-                        elif path == "/run/current-system/sw/bin/install" and len(argv) >= 2 and argv[0] == "-d":
+                        elif os.path.basename(path) == "install" and len(argv) >= 2 and argv[0] == "-d":
                             qga_dirs.add(argv[-1])
-                        elif path == "/run/current-system/sw/bin/ps":
+                        elif os.path.basename(path) == "ps":
                             output = "  PID  PPID STAT COMM ARGS\n    1     0 Ss   init init\n"
                             status = {"exited": True, "exitcode": 0, "out-data": base64.b64encode(output.encode()).decode()}
                         qga_exec_statuses[qga_next_pid] = status
@@ -310,9 +313,9 @@ let
             ready_server.bind(ssh_ready_socket_path)
             ready_server.listen(1)
             conn, _ = ready_server.accept()
+            touch("ssh-ready-connected")
             conn.sendall(b"SSH-READY\n")
             conn.close()
-            touch("ssh-ready-sent")
 
         threading.Thread(target=ssh_ready_serve, daemon=True).start()
 
@@ -454,6 +457,7 @@ let
       ssh = {
         exec = [ fakeSSH ];
         user = "agent";
+        ready_socket = "ready.sock";
       };
       qemu = {
         exec = [ "${fakeTools}/bin/qemu-system-x86_64" ];
@@ -605,13 +609,14 @@ in
     export XDG_RUNTIME_DIR="$tmpdir/run"
     mkdir -p "$XDG_RUNTIME_DIR"
 
-    if ! ${launchScript} sh -c 'test -f state/virtiofsd-started; test -f state/qemu-started; test -f state/guest-agent-ping; test -f state/ssh-ready-sent; test -f .agentspace/virtle-fake.json; test -f .agentspace/virtle-fake.pid; test -f .agentspace/virtiofs.sock; test -f .agentspace/virtiofs.sock.pid; test -S .agentspace/qmp.sock; test -S .agentspace/qga.sock; test -S .agentspace/ready.sock; test -f overlay.img; test ! -e virtiofs.sock; test ! -e virtiofs.sock.pid; test ! -e qmp.sock; test ! -e qga.sock; test ! -e ready.sock; echo AGENTSPACE_VIRTLE_OK' >"$launch_log" 2>&1; then
+    if ! ${launchScript} sh -c 'set -e; test -f state/virtiofsd-started; test -f state/qemu-started; test -f state/guest-agent-ping; test -f state/ssh-ready-connected; test -f .agentspace/virtle-fake.json; test -f .agentspace/virtle-fake.pid; test -f .agentspace/virtiofs.sock; test -f .agentspace/virtiofs.sock.pid; test -S .agentspace/qmp.sock; test -S .agentspace/qga.sock; test -S .agentspace/ready.sock; test -f overlay.img; test ! -e virtiofs.sock; test ! -e virtiofs.sock.pid; test ! -e qmp.sock; test ! -e qga.sock; test ! -e ready.sock; echo AGENTSPACE_VIRTLE_OK' >"$launch_log" 2>&1; then
       echo "virtle-launch-e2e: launch script exited non-zero" >&2
       cat "$launch_log" >&2
       exit 1
     fi
 
     grep -F 'AGENTSPACE_VIRTLE_OK' "$launch_log" >/dev/null
+    test -f "$workspace_dir/state/guest-agent-synchronized"
     grep -Fx '3' "$workspace_dir/state/qemu-vsock-cid" >/dev/null
     grep -Fx 'agent@vsock/3' "$workspace_dir/state/ssh-destination" >/dev/null
     grep -Fx '/etc/virtle/inline aW5saW5lLWZyb20tbWFuaWZlc3Q=' "$workspace_dir/state/guest-agent-writes" >/dev/null
@@ -620,7 +625,7 @@ in
     grep -Fx '/var/lib/virtle/host' "$workspace_dir/state/guest-agent-closes" >/dev/null
     grep -F '/bin/sh -c' "$workspace_dir/state/guest-agent-execs" >/dev/null
     grep -Fx 'chown agent:users /etc/virtle/inline capture-output=True' "$workspace_dir/state/guest-agent-execs" >/dev/null
-    grep -Fx 'chmod 0640 /etc/virtle/inline capture-output=True' "$workspace_dir/state/guest-agent-execs" >/dev/null
+    grep -Fx 'chmod 640 /etc/virtle/inline capture-output=True' "$workspace_dir/state/guest-agent-execs" >/dev/null
     test -f "$workspace_dir/state/qemu-stopped"
     test -f "$workspace_dir/state/virtiofsd-stopped"
     test ! -e "$workspace_dir/.agentspace/virtle-fake.pid"
